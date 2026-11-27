@@ -19,7 +19,7 @@ LIBDIR = Path(__file__).parent.parent / "assets" / "lib"
 # True: power the panel down (deep sleep) after every refresh. Leaving an e-paper
 # panel powered between updates is suspected of causing progressive wash-out.
 # Each update then flashes (fast full refresh). False restores silent partial refresh.
-SLEEP_BETWEEN_REFRESHES = True
+SLEEP_BETWEEN_REFRESHES = False
 
 DISPLAY_WIDTH = 800
 DISPLAY_HEIGHT = 480
