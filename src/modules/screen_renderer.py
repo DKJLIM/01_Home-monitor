@@ -21,6 +21,25 @@ LIBDIR = Path(__file__).parent.parent / "assets" / "lib"
 # Each update then flashes (fast full refresh). False restores silent partial refresh.
 SLEEP_BETWEEN_REFRESHES = False
 
+def cpu_temp_c():
+    """Pi CPU temperature in °C, or None if unavailable (e.g. not on a Pi)."""
+    try:
+        return int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000
+    except (OSError, ValueError):
+        return None
+
+
+def throttled_flags():
+    """Raw `vcgencmd get_throttled` value (0x0 = no undervoltage/throttling), or None."""
+    import subprocess  # noqa: PLC0415
+    try:
+        out = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True,
+                             text=True, timeout=2).stdout.strip()
+        return out.split("=", 1)[1] if "=" in out else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 DISPLAY_WIDTH = 800
 DISPLAY_HEIGHT = 480
 
@@ -123,7 +142,11 @@ class ScreenRenderer:
                 self.epd.init_part()
             else:
                 self.epd.display_Partial(self.epd.getbuffer(image), 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT)
-            logging.info("Image rendered to display")
+            temp = cpu_temp_c()
+            logging.info("Image rendered to display [%s refresh] cpu_temp=%s throttled=%s",
+                         "full" if full else "partial",
+                         f"{temp:.1f}C" if temp is not None else "n/a",
+                         throttled_flags() or "n/a")
 
     # ------------------------------------------------------------------
     # Helpers
