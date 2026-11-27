@@ -34,8 +34,8 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
 )
 
-REFRESH_INTERVAL = 60  # seconds between display updates
-FULL_REFRESH_EVERY = 3  # cycles (~3 min) — frequent full refresh stops partial-refresh tearing
+REFRESH_INTERVAL = 180  # seconds between display updates (panel guidance: >=180 s)
+FULL_REFRESH_EVERY = 1  # every update is a full refresh, then the panel sleeps
 
 # ── Layout constants ───────────────────────────────────────────────────────────
 BLACK      = 0
