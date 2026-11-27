@@ -35,7 +35,7 @@ logging.basicConfig(
 )
 
 REFRESH_INTERVAL = 60  # seconds between display updates
-FULL_REFRESH_EVERY = 10  # cycles (~10 min) — periodic full refresh clears e-ink ghosting
+FULL_REFRESH_EVERY = 3  # cycles (~3 min) — frequent full refresh stops partial-refresh tearing
 
 # ── Layout constants ───────────────────────────────────────────────────────────
 BLACK      = 0
