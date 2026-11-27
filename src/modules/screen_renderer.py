@@ -66,7 +66,12 @@ class ScreenRenderer:
         """Clear the display to white."""
         if not self.preview_mode:
             logging.info("Clearing display")
+            if SLEEP_BETWEEN_REFRESHES:
+                self.epd.init()          # wake the panel first (it may be asleep)
+                self._asleep = False
             self.epd.Clear()
+            if SLEEP_BETWEEN_REFRESHES:
+                self.sleep()
 
     def sleep(self) -> None:
         """Put the display into low-power sleep mode."""
