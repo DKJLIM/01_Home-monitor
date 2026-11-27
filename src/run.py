@@ -34,7 +34,7 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
 )
 
-REFRESH_INTERVAL = 180  # seconds between display updates (panel guidance: >=180 s)
+REFRESH_INTERVAL = 60  # seconds between display updates (every update is a full refresh)
 FULL_REFRESH_EVERY = 1  # every update is a full refresh, then the panel sleeps
 
 # ── Layout constants ───────────────────────────────────────────────────────────
