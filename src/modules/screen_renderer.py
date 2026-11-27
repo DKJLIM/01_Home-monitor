@@ -16,6 +16,11 @@ from PIL import Image, ImageFont
 PICDIR = Path(__file__).parent.parent / "assets" / "pic"
 LIBDIR = Path(__file__).parent.parent / "assets" / "lib"
 
+# True: power the panel down (deep sleep) after every refresh. Leaving an e-paper
+# panel powered between updates is suspected of causing progressive wash-out.
+# Each update then flashes (fast full refresh). False restores silent partial refresh.
+SLEEP_BETWEEN_REFRESHES = True
+
 DISPLAY_WIDTH = 800
 DISPLAY_HEIGHT = 480
 
@@ -31,6 +36,7 @@ class ScreenRenderer:
         """
         self.preview_mode = preview_mode
         self.epd = None
+        self._asleep = True   # panel starts un-initialised; every refresh wakes it itself
 
         if not preview_mode:
             if LIBDIR.exists():
@@ -51,9 +57,10 @@ class ScreenRenderer:
 
     def init(self) -> None:
         """Initialise the display."""
-        if not self.preview_mode:
+        if not self.preview_mode and not SLEEP_BETWEEN_REFRESHES:
             logging.info("Initialising display")
             self.epd.init_part()
+            self._asleep = False
 
     def clear(self) -> None:
         """Clear the display to white."""
@@ -63,9 +70,10 @@ class ScreenRenderer:
 
     def sleep(self) -> None:
         """Put the display into low-power sleep mode."""
-        if not self.preview_mode:
+        if not self.preview_mode and not self._asleep:
             logging.info("Display going to sleep")
             self.epd.sleep()
+            self._asleep = True
 
     # ------------------------------------------------------------------
     # Rendering
@@ -89,7 +97,20 @@ class ScreenRenderer:
             logging.info("Preview saved to %s", save_preview)
 
         if not self.preview_mode:
-            if full:
+            if SLEEP_BETWEEN_REFRESHES:
+                # Deep sleep can wipe the controller's previous-frame memory, which
+                # partial refresh depends on. So wake with init()/init_fast() and
+                # write both frames via display(), then power the panel down again.
+                if full:
+                    logging.info("Performing full refresh (clears ghosting)")
+                    self.epd.init()
+                    self.epd.Clear()
+                else:
+                    self.epd.init_fast()
+                self.epd.display(self.epd.getbuffer(image))
+                self._asleep = False
+                self.sleep()
+            elif full:
                 logging.info("Performing full refresh (clears ghosting)")
                 self.epd.init()
                 self.epd.Clear()
