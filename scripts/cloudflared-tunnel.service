@@ -1,0 +1,18 @@
+[Unit]
+Description=Cloudflare quick tunnel for the status app
+After=network-online.target status-app.service
+Wants=network-online.target
+Requires=status-app.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=dkjlim
+WorkingDirectory=/home/dkjlim/home-monitor
+ExecStart=/home/dkjlim/home-monitor/.venv/bin/python /home/dkjlim/home-monitor/scripts/cloudflared_tunnel.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

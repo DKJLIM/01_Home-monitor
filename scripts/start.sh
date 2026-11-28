@@ -48,11 +48,33 @@ echo "==> Installing Python dependencies"
 "$VENV_DIR/bin/pip" install --quiet --upgrade pip
 "$VENV_DIR/bin/pip" install --quiet -e "$REPO_DIR"
 
-# ── 5. Install systemd service ────────────────────────────────────────────────
-echo "==> Installing systemd service"
+# ── 5. Install cloudflared (for the remote status app) ───────────────────────
+if ! command -v cloudflared &>/dev/null; then
+    echo "==> Installing cloudflared"
+    case "$(dpkg --print-architecture)" in
+        arm64) CF_ARCH=arm64 ;;
+        armhf) CF_ARCH=arm ;;
+        amd64) CF_ARCH=amd64 ;;
+        *)     CF_ARCH=$(dpkg --print-architecture) ;;
+    esac
+    CF_DEB="$(mktemp -t cloudflared.XXXXXX.deb)"
+    curl -fsSL -o "$CF_DEB" \
+        "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${CF_ARCH}.deb"
+    sudo dpkg -i "$CF_DEB"
+    rm -f "$CF_DEB"
+else
+    echo "==> cloudflared already installed, skipping"
+fi
+
+# ── 6. Install systemd services ───────────────────────────────────────────────
+echo "==> Installing systemd services"
 sudo cp "$REPO_DIR/scripts/home-monitor.service" /etc/systemd/system/home-monitor.service
+sudo cp "$REPO_DIR/scripts/status-app.service" /etc/systemd/system/status-app.service
+sudo cp "$REPO_DIR/scripts/cloudflared-tunnel.service" /etc/systemd/system/cloudflared-tunnel.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now home-monitor
+sudo systemctl enable --now status-app
+sudo systemctl enable --now cloudflared-tunnel
 
 echo ""
 echo "    Monitor is running as a systemd service."
@@ -60,3 +82,7 @@ echo "    Status:   systemctl status home-monitor"
 echo "    Logs:     journalctl -u home-monitor -f"
 echo "    Restart:  sudo systemctl restart home-monitor"
 echo "    Stop:     sudo systemctl stop home-monitor"
+echo ""
+echo "    Status-message app + tunnel are also running."
+echo "    Set STATUS_APP_TOKEN in .env to enable posting (see README)."
+echo "    Current posting URL: cat $REPO_DIR/tunnel_url.txt"

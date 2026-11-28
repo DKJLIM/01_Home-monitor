@@ -1,0 +1,18 @@
+[Unit]
+Description=Home Monitor status message web app
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=dkjlim
+WorkingDirectory=/home/dkjlim/home-monitor
+EnvironmentFile=-/home/dkjlim/home-monitor/.env
+ExecStart=/home/dkjlim/home-monitor/.venv/bin/python /home/dkjlim/home-monitor/src/status_server.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

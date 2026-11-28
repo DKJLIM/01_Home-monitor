@@ -6,6 +6,8 @@ This is a personal repository for a smart home display system setup, using the W
 
 - Live dashboard refreshed every 60 seconds
 - TfL (Transport for London) live arrivals
+- Weather across the day (Open-Meteo, no API key), for the city set in `config.ini`
+- Remote status message, postable from anywhere via a Cloudflare Tunnel
 - E-ink display integration with WaveShare 7.5" display
 - Runs as a systemd service: starts on boot, restarts automatically on crash
 
@@ -31,9 +33,10 @@ This is a personal repository for a smart home display system setup, using the W
 
 This will:
 - Enable the SPI interface (required for the e-ink display)
-- Install required system and Python packages
+- Install required system and Python packages, and `cloudflared`
 - Create a virtual environment and install the project into it
-- Install and start `home-monitor.service` via systemd, enabled to start on boot
+- Install and start `home-monitor.service`, `status-app.service`, and
+  `cloudflared-tunnel.service` via systemd, all enabled to start on boot
 
 Re-running `./scripts/start.sh` at any time is safe — setup steps are skipped
 if already done, and the systemd service is reinstalled/restarted with
@@ -71,6 +74,29 @@ TFL_API_KEY=your_key_here
 `home-monitor.service` reads this file automatically (`.env` is gitignored,
 so it's never committed).
 
+### Remote status message
+
+The dashboard has a status box (right half of the display) that shows a
+short message you can post from anywhere, via a Cloudflare Tunnel — no
+domain or Cloudflare account needed.
+
+**One-time setup on the Pi:** add a passphrase to `.env`:
+```
+STATUS_APP_TOKEN=choose-your-own-passphrase
+```
+(Nothing generates this for you — pick your own and keep it private.)
+
+**Posting a message:** the dashboard always shows the current posting URL in
+the status box when no message is set (also readable via
+`cat tunnel_url.txt` on the Pi). Visit that URL, enter your passphrase and
+message, and it appears on the display within about a minute.
+
+Note: this uses Cloudflare's free *quick tunnel*, so the URL changes every
+time `cloudflared-tunnel.service` restarts (e.g. after a Pi reboot) — always
+check the dashboard/`tunnel_url.txt` for the current one rather than
+bookmarking it. If you later add a domain to Cloudflare, this can be
+upgraded to a named tunnel with a fixed URL.
+
 ## Development
 
 The dashboard can be iterated on entirely on your own machine — no Pi or
@@ -88,19 +114,48 @@ python scripts/dev_preview.py
 falls back automatically if the WaveShare driver isn't importable anyway),
 so this works the same on macOS/Linux dev machines as it does on the Pi.
 
+## Weather
+
+The header shows the current weather (icon, temperature, description and the
+day's high/low). A one-line strip in the top-right quadrant shows the day across
+the configured hours (icon, temperature, chance of rain; past hours greyed, the
+current one boxed). Trains fill the left column and the status message has the
+bottom-right quadrant ("No status set." until one is posted). Positions are the
+`WEATHER_QUADRANT` / `STATUS_QUADRANT` constants in `src/run.py`. Pick the place
+in `config.ini`:
+
+```ini
+[weather]
+city = London
+country = United Kingdom     # or a 2-letter code, e.g. GB
+units = celsius              # or fahrenheit
+hours = 6, 9, 12, 15, 18, 21
+```
+
+Defaults to London if the file or keys are missing. Edits apply on the next
+refresh, no restart needed. Check a setup from the repo root with
+`python src/modules/weather_client.py`. If the lookup or network fails, the last
+good forecast keeps showing (or the weather is just left off) — the trains are
+never affected.
+
 ## Project Structure
 
 ```
+├── config.ini              # Weather city/country and other settings
 ├── src/
 │   ├── run.py              # Entry point — the long-running dashboard loop
 │   │                       #   (also supports `--preview` for one-shot local rendering)
-│   └── modules/            # Custom Python modules (screen renderer, TfL client, etc.)
+│   ├── status_server.py    # Remote status-message web app
+│   └── modules/            # Screen renderer, TfL client, weather client + icons
 │   └── assets/
 │       └── lib/            # Vendored WaveShare EPD driver
 ├── scripts/
-│   ├── start.sh            # Setup + installs/starts the systemd service
-│   ├── home-monitor.service  # systemd unit definition
-│   └── dev_preview.py       # Local live-preview dev loop
+│   ├── start.sh                     # Setup + installs/starts the systemd services
+│   ├── home-monitor.service         # systemd unit — the dashboard
+│   ├── status-app.service           # systemd unit — the status web app
+│   ├── cloudflared-tunnel.service   # systemd unit — the tunnel
+│   ├── cloudflared_tunnel.py        # Launches cloudflared, captures its public URL
+│   └── dev_preview.py               # Local live-preview dev loop
 ```
 
 ## Troubleshooting
