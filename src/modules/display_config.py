@@ -50,6 +50,12 @@ class DisplayConfig:
     force_temp: Optional[int] = None   # optional 0xE5 override for fast/partial
     test_minutes: int = 0              # experimental profile lifetime; 0 = no limit
     data_refresh_seconds: int = 30     # minimum age before TfL data is re-fetched
+    animate: str = "auto"              # weather icon animation: auto | on | off
+
+    @property
+    def animating(self) -> bool:
+        """auto = animate only when the screen redraws every 3 s or faster."""
+        return self.animate == "on" or (self.animate == "auto" and self.refresh_seconds <= 3)
 
     @property
     def experimental(self) -> bool:
@@ -93,6 +99,12 @@ class DisplayConfig:
             logging.warning("config: [display] mode must be one of %s, got %r", MODES, mode)
 
         values["full_clear"] = sec.getboolean("full_clear", fallback=cfg.full_clear)
+
+        animate = sec.get("animate", cfg.animate).strip().lower()
+        if animate in ("auto", "on", "off"):
+            values["animate"] = animate
+        else:
+            logging.warning("config: [display] animate must be auto, on or off, got %r", animate)
 
         periodic = sec.get("periodic_refresh", cfg.periodic_refresh).strip().lower()
         if periodic in PERIODIC_KINDS:

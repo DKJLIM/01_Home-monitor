@@ -93,7 +93,7 @@ def _centered(draw, text, font, cx, y, fill):
     draw.text((cx - draw.textlength(text, font=font) / 2, y), text, font=font, fill=fill)
 
 
-def draw_header(draw, renderer, forecast):
+def draw_header(draw, renderer, forecast, phase=None):
     """Black header, three unequal sections (no dividers):
     clock | date (weekday over date) | current weather (icon, temp, description)."""
     draw.rectangle([(0, 0), (DISPLAY_WIDTH, HEADER_H)], fill=BLACK)
@@ -123,7 +123,7 @@ def draw_header(draw, renderer, forecast):
                      draw.textlength(hl_str, font=font_small))
         weather_left = DISPLAY_WIDTH - PADDING - (icon_size + gap + text_w)
         draw_icon(draw, kind, weather_left + icon_size / 2, HEADER_H / 2, icon_size,
-                  fill=WHITE, bg=BLACK, is_day=forecast.is_day)
+                  fill=WHITE, bg=BLACK, is_day=forecast.is_day, phase=phase)
         tx = weather_left + icon_size + gap
         draw.text((tx, 0), temp_str, font=font_temp, fill=WHITE)
         draw.text((tx, 68), desc, font=font_small, fill=WHITE)
@@ -177,7 +177,7 @@ def wrap_text(draw, text, font, max_width):
     return lines
 
 
-def draw_weather_strip(draw, forecast, renderer, rect):
+def draw_weather_strip(draw, forecast, renderer, rect, phase=None):
     """The day on one line inside `rect`: a column per configured hour with the
     time, an icon, the temperature and the chance of rain. Past hours are greyed
     out and the current one is boxed."""
@@ -199,7 +199,7 @@ def draw_weather_strip(draw, forecast, renderer, rect):
                            outline=BLACK, width=2)
         _centered(draw, f"{slot.hour:02d}:00", font_label, cx, y + 2, ink)
         kind, _ = describe(slot.code)
-        draw_icon(draw, kind, cx, y + 38, 34, fill=ink, bg=WHITE, is_day=slot.is_day)
+        draw_icon(draw, kind, cx, y + 38, 34, fill=ink, bg=WHITE, is_day=slot.is_day, phase=phase)
         _centered(draw, f"{round(slot.temp)}°", font_temp, cx, y + 58, ink)
         _centered(draw, f"{slot.rain_pct}%", font_label, cx, y + 82, ink)
 
@@ -364,11 +364,13 @@ def render_once(renderer, tfl, fonts, save_preview=None, full=False, weather=Non
     img  = renderer.new_canvas()
     draw = ImageDraw.Draw(img)
 
-    draw_header(draw, renderer, forecast)
+    # Weather animation: one step per second, only when redrawing fast enough to show it
+    phase = int(time.time()) % 4 if (display_cfg and display_cfg.animating) else None
+    draw_header(draw, renderer, forecast, phase)
     draw_trains(draw, arrivals, font_section, font_label, font_row,
                 start_y=BODY_TOP, bottom=BODY_BOTTOM)
     if forecast:
-        draw_weather_strip(draw, forecast, renderer, quadrant(*WEATHER_QUADRANT))
+        draw_weather_strip(draw, forecast, renderer, quadrant(*WEATHER_QUADRANT), phase)
     draw_status(draw, renderer, quadrant(*STATUS_QUADRANT))
     draw_footer(draw, font_label)
 
