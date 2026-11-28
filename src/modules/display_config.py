@@ -34,6 +34,7 @@ CONFIG_PATHS = (REPO_ROOT / "config.ini", REPO_ROOT / "config.local.ini")
 MODES = ("full", "fast", "partial")
 PERIODIC_KINDS = ("full", "fast")
 MIN_REFRESH_SECONDS = 1
+MIN_ANIMATE_SECONDS = 0.3   # the panel can't flip faster than ~0.55 s anyway
 # Forced-temperature (register 0xE5) values we accept. The panel treats the value as
 # a temperature and picks a built-in waveform to match; the vendor uses 0x5A (fast)
 # and 0x6E (partial). Anything outside this range is rejected, not tried.
@@ -51,11 +52,14 @@ class DisplayConfig:
     test_minutes: int = 0              # experimental profile lifetime; 0 = no limit
     data_refresh_seconds: int = 30     # minimum age before TfL data is re-fetched
     animate: str = "auto"              # weather icon animation: auto | on | off
+    animate_seconds: float = 0.0       # partial mode: flip the big header icon this often
+                                       # between screen updates (0 = off)
 
     @property
     def animating(self) -> bool:
         """auto = animate only when the screen redraws every 3 s or faster."""
-        return self.animate == "on" or (self.animate == "auto" and self.refresh_seconds <= 3)
+        return (self.animate == "on"
+                or (self.animate == "auto" and (self.refresh_seconds <= 3 or self.animate_seconds > 0)))
 
     @property
     def experimental(self) -> bool:
@@ -91,6 +95,13 @@ class DisplayConfig:
         values["full_every"] = number("full_every", 1, cfg.full_every)
         values["test_minutes"] = number("test_minutes", 0, cfg.test_minutes)
         values["data_refresh_seconds"] = number("data_refresh_seconds", 5, cfg.data_refresh_seconds)
+
+        raw = sec.get("animate_seconds", "").strip()
+        if raw:
+            try:
+                values["animate_seconds"] = 0.0 if float(raw) <= 0 else max(MIN_ANIMATE_SECONDS, float(raw))
+            except ValueError:
+                logging.warning("config: [display] animate_seconds must be a number, got %r", raw)
 
         mode = sec.get("mode", cfg.mode).strip().lower()
         if mode in MODES:
@@ -128,10 +139,11 @@ class DisplayConfig:
 
     def describe(self) -> str:
         temp = f" force_temp=0x{self.force_temp:02X}" if self.force_temp is not None else ""
+        anim = f", icon flips every {self.animate_seconds:g}s" if self.animate_seconds else ""
         if self.mode == "full":
             return f"mode=full every {self.refresh_seconds}s{' (no Clear)' if not self.full_clear else ''}"
         return (f"mode={self.mode} every {self.refresh_seconds}s, a {self.periodic_refresh} refresh "
-                f"every {self.full_every}{' (no Clear)' if self.periodic_refresh == 'full' and not self.full_clear else ''}{temp}")
+                f"every {self.full_every}{' (no Clear)' if self.periodic_refresh == 'full' and not self.full_clear else ''}{temp}{anim}")
 
 
 SAFE = DisplayConfig()

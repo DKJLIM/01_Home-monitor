@@ -106,6 +106,7 @@ def draw_header(draw, renderer, forecast, phase=None):
     clock_right = PADDING + draw.textlength("00:00:00", font=font_clock)
 
     # Weather, right-aligned.
+    icon = None
     if forecast is None:
         font_na = _font(renderer, 16)
         text = "Weather unavailable"
@@ -122,8 +123,14 @@ def draw_header(draw, renderer, forecast, phase=None):
                      draw.textlength(desc, font=font_small),
                      draw.textlength(hl_str, font=font_small))
         weather_left = DISPLAY_WIDTH - PADDING - (icon_size + gap + text_w)
-        draw_icon(draw, kind, weather_left + icon_size / 2, HEADER_H / 2, icon_size,
+        icx = weather_left + icon_size / 2
+        draw_icon(draw, kind, icx, HEADER_H / 2, icon_size,
                   fill=WHITE, bg=BLACK, is_day=forecast.is_day, phase=phase)
+        half = icon_size // 2 + 6
+        icon = {"kind": kind, "is_day": forecast.is_day, "cx": icx, "cy": HEADER_H / 2,
+                "size": icon_size,
+                "box": (int(icx - half), int(HEADER_H / 2 - half), int(icx + half) + 1,
+                        int(HEADER_H / 2 + half) + 1)}
         tx = weather_left + icon_size + gap
         draw.text((tx, 0), temp_str, font=font_temp, fill=WHITE)
         draw.text((tx, 68), desc, font=font_small, fill=WHITE)
@@ -133,6 +140,7 @@ def draw_header(draw, renderer, forecast, phase=None):
     cx = (clock_right + weather_left) / 2
     _centered(draw, time.strftime("%A", now), _font(renderer, 36), cx, 16, WHITE)
     _centered(draw, time.strftime("%d %B %Y", now).lstrip("0"), _font(renderer, 24), cx, 64, WHITE)
+    return icon
 
 
 def draw_widget_title(draw, text, font, left, right, y, aside=None, aside_font=None):
@@ -349,7 +357,7 @@ def get_arrivals_cached(tfl, max_age):
 
 
 def render_once(renderer, tfl, fonts, save_preview=None, full=False, weather=None,
-                display_cfg=None, kind=None):
+                display_cfg=None, kind=None, phase=None):
     font_clock, font_date, font_section, font_row, font_label = fonts
 
     arrivals = get_arrivals_cached(tfl, display_cfg.data_refresh_seconds if display_cfg else 0)
@@ -365,8 +373,9 @@ def render_once(renderer, tfl, fonts, save_preview=None, full=False, weather=Non
     draw = ImageDraw.Draw(img)
 
     # Weather animation: two-state toggle each second, only when redrawing fast enough to show it
-    phase = int(time.time()) % 2 if (display_cfg and display_cfg.animating) else None
-    draw_header(draw, renderer, forecast, phase)
+    if phase is None and display_cfg and display_cfg.animating:
+        phase = int(time.time()) % 2
+    icon = draw_header(draw, renderer, forecast, phase)
     draw_trains(draw, arrivals, font_section, font_label, font_row,
                 start_y=BODY_TOP, bottom=BODY_BOTTOM)
     if forecast:
@@ -380,6 +389,7 @@ def render_once(renderer, tfl, fonts, save_preview=None, full=False, weather=Non
         renderer.render(img, save_preview=save_preview, full=full, mode=display_cfg.mode,
                         full_clear=display_cfg.full_clear, force_temp=display_cfg.force_temp,
                         kind=kind)
+    return img, icon
 
 
 def main(preview_only=False):
@@ -406,6 +416,7 @@ def main(preview_only=False):
     renderer.clear()
 
     cycle = 0
+    tick = 0                      # animation frame counter: the icon flips on every update
     last_cfg, profile_start, expired = None, time.monotonic(), False
     try:
         while True:
@@ -437,8 +448,26 @@ def main(preview_only=False):
                     kind = cfg.periodic_refresh
                 else:
                     kind = cfg.mode
-                render_once(renderer, tfl, fonts, full=(kind == "full"), weather=weather,
-                            display_cfg=cfg, kind=kind)
+                tick += 1
+                frame, icon = render_once(renderer, tfl, fonts, full=(kind == "full"),
+                                          weather=weather, display_cfg=cfg, kind=kind,
+                                          phase=tick % 2 if cfg.animating else None)
+
+                # Between screen updates, flip just the big header icon (a small window
+                # refresh) as fast as the panel allows, leaving time for the next update.
+                if cfg.animate_seconds and cfg.mode == "partial" and icon and frame:
+                    deadline = cycle_start + cfg.refresh_seconds - 1.0
+                    while time.monotonic() < deadline:
+                        step = time.monotonic()
+                        tick += 1
+                        pose = frame.copy()
+                        pen = ImageDraw.Draw(pose)
+                        pen.rectangle(icon["box"], fill=BLACK)
+                        draw_icon(pen, icon["kind"], icon["cx"], icon["cy"], icon["size"],
+                                  fill=WHITE, bg=BLACK, is_day=icon["is_day"], phase=tick % 2)
+                        if not renderer.render_window(pose, icon["box"]):
+                            break          # panel not in partial state (e.g. after a fast refresh)
+                        time.sleep(max(0.0, cfg.animate_seconds - (time.monotonic() - step)))
             except Exception as exc:
                 # Log the error but keep the loop running
                 logging.error("Render error (will retry next cycle): %s", exc)

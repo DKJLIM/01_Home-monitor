@@ -63,6 +63,7 @@ class ScreenRenderer:
         self._asleep = True   # panel starts un-initialised; every refresh wakes it itself
         self._state = "asleep"   # asleep | fast | part  (what the panel was last set up for)
         self._partial_times = []  # durations of recent partial frames, logged in batches
+        self._window_times = []   # same for small-window updates
 
         if not preview_mode:
             if LIBDIR.exists():
@@ -176,6 +177,40 @@ class ScreenRenderer:
                          "full" if full else "partial",
                          f"{temp:.1f}C" if temp is not None else "n/a",
                          throttled_flags() or "n/a")
+
+    def render_window(self, image: Image.Image, box) -> bool:
+        """Partial refresh of just one rectangle (x is rounded out to a multiple of 8).
+        Same command sequence and pixel convention as the vendor display_Partial(),
+        but only the window's own bytes are sent: the vendor routine sends a full
+        48 KB buffer even for a small window. Only valid while the panel is armed
+        for partial updates (after a partial frame); returns False if it isn't."""
+        if self.preview_mode or self._state != "part":
+            return False
+        x0, y0, x1, y1 = box
+        x0, x1 = x0 // 8 * 8, (x1 + 7) // 8 * 8
+        # PIL '1' bytes (1 = white). The vendor path stores ~getbuffer() = these bytes.
+        data = image.crop((x0, y0, x1, y1)).convert("1").tobytes("raw")
+        epd, started = self.epd, time.monotonic()
+        epd.send_command(0x50)
+        epd.send_data(0xA9)
+        epd.send_data(0x07)
+        epd.send_command(0x91)             # partial in
+        epd.send_command(0x90)             # window: x start/end, y start/end, scan flag
+        for value in (x0 >> 8, x0 & 0xFF, (x1 - 1) >> 8, (x1 - 1) & 0xFF,
+                      y0 >> 8, y0 & 0xFF, (y1 - 1) >> 8, (y1 - 1) & 0xFF, 0x01):
+            epd.send_data(value)
+        epd.send_command(0x13)
+        epd.send_data2(data)
+        epd.send_command(0x12)
+        time.sleep(0.1)
+        epd.ReadBusy()
+        self._asleep = False
+        self._window_times.append(time.monotonic() - started)
+        if len(self._window_times) >= 30:
+            times, self._window_times = self._window_times, []
+            logging.info("%d icon-window refreshes: avg %.2fs, max %.2fs",
+                         len(times), sum(times) / len(times), max(times))
+        return True
 
     def _force_temperature(self, value) -> None:
         """Override the forced temperature (register 0xE5) the init sequence set.
