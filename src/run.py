@@ -316,7 +316,7 @@ def get_arrivals_cached(tfl, max_age):
 
 
 def render_once(renderer, tfl, fonts, save_preview=None, full=False, weather=None,
-                display_cfg=None):
+                display_cfg=None, kind=None):
     font_clock, font_date, font_section, font_row, font_label = fonts
 
     arrivals = get_arrivals_cached(tfl, display_cfg.data_refresh_seconds if display_cfg else 0)
@@ -343,7 +343,8 @@ def render_once(renderer, tfl, fonts, save_preview=None, full=False, weather=Non
         renderer.render(img, save_preview=save_preview, full=full)
     else:
         renderer.render(img, save_preview=save_preview, full=full, mode=display_cfg.mode,
-                        full_clear=display_cfg.full_clear, force_temp=display_cfg.force_temp)
+                        full_clear=display_cfg.full_clear, force_temp=display_cfg.force_temp,
+                        kind=kind)
 
 
 def main(preview_only=False):
@@ -392,11 +393,17 @@ def main(preview_only=False):
 
             cycle += 1
             try:
-                # The first frame of a profile is a full refresh (clean baseline); after
-                # that every `full_every`-th is, to clear ghosting.
-                full_refresh = cfg.mode == "full" or cycle == 1 or cycle % cfg.full_every == 0
-                render_once(renderer, tfl, fonts, full=full_refresh, weather=weather,
-                            display_cfg=cfg)
+                # The first frame of a profile is a full refresh (clean baseline). After
+                # that, every `full_every`-th frame is the clearing refresh (full or fast,
+                # per config) and the rest use the profile's mode.
+                if cfg.mode == "full" or cycle == 1:
+                    kind = "full"
+                elif cycle % cfg.full_every == 0:
+                    kind = cfg.periodic_refresh
+                else:
+                    kind = cfg.mode
+                render_once(renderer, tfl, fonts, full=(kind == "full"), weather=weather,
+                            display_cfg=cfg, kind=kind)
             except Exception as exc:
                 # Log the error but keep the loop running
                 logging.error("Render error (will retry next cycle): %s", exc)

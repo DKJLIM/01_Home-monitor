@@ -11,9 +11,11 @@ that you don't want to commit). Re-read every cycle: edit and save, no restart.
 Modes (all use the panel's built-in waveforms; nothing custom is loaded):
     full     every update: init + (Clear) + display, then the panel sleeps.
              Slowest (~4-8 s) but the cleanest picture.
-    fast     init_fast + display: ~1.5 s, no sleep between updates; a full
-             refresh every `full_every` updates clears ghosting.
-    partial  init_part + display_Partial: ~0.4 s; same periodic full refresh.
+    fast     init_fast + display: ~2 s, no sleep between updates; a clearing
+             refresh every `full_every` updates removes ghosting.
+    partial  init_part + display_Partial: ~0.4 s; same periodic clearing refresh.
+The clearing refresh is a full one by default; `periodic_refresh = fast` makes it a
+fast one instead (e.g. 5 quiet partial updates, then one fast flash).
 
 Safety: a profile that is not the safe default (refresh below 60 s, a mode other
 than "full", or a forced temperature) only lasts `test_minutes`, after which the
@@ -30,6 +32,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CONFIG_PATHS = (REPO_ROOT / "config.ini", REPO_ROOT / "config.local.ini")
 
 MODES = ("full", "fast", "partial")
+PERIODIC_KINDS = ("full", "fast")
 MIN_REFRESH_SECONDS = 5
 # Forced-temperature (register 0xE5) values we accept. The panel treats the value as
 # a temperature and picks a built-in waveform to match; the vendor uses 0x5A (fast)
@@ -41,7 +44,8 @@ FORCE_TEMP_RANGE = (0x14, 0x7F)
 class DisplayConfig:
     refresh_seconds: int = 60          # target time between display updates
     mode: str = "full"                 # full | fast | partial
-    full_every: int = 1                # in fast/partial: full refresh every N updates
+    full_every: int = 1                # in fast/partial: a clearing refresh every N updates
+    periodic_refresh: str = "full"     # kind of that clearing refresh: full | fast
     full_clear: bool = True            # full refresh: do the extra Clear pass first
     force_temp: Optional[int] = None   # optional 0xE5 override for fast/partial
     test_minutes: int = 0              # experimental profile lifetime; 0 = no limit
@@ -90,6 +94,13 @@ class DisplayConfig:
 
         values["full_clear"] = sec.getboolean("full_clear", fallback=cfg.full_clear)
 
+        periodic = sec.get("periodic_refresh", cfg.periodic_refresh).strip().lower()
+        if periodic in PERIODIC_KINDS:
+            values["periodic_refresh"] = periodic
+        else:
+            logging.warning("config: [display] periodic_refresh must be one of %s, got %r",
+                            PERIODIC_KINDS, periodic)
+
         raw = sec.get("force_temp", "").strip()
         if raw:
             try:
@@ -105,8 +116,10 @@ class DisplayConfig:
 
     def describe(self) -> str:
         temp = f" force_temp=0x{self.force_temp:02X}" if self.force_temp is not None else ""
-        return (f"mode={self.mode} every {self.refresh_seconds}s, full refresh every "
-                f"{self.full_every}{' (no Clear)' if not self.full_clear else ''}{temp}")
+        if self.mode == "full":
+            return f"mode=full every {self.refresh_seconds}s{' (no Clear)' if not self.full_clear else ''}"
+        return (f"mode={self.mode} every {self.refresh_seconds}s, a {self.periodic_refresh} refresh "
+                f"every {self.full_every}{' (no Clear)' if self.periodic_refresh == 'full' and not self.full_clear else ''}{temp}")
 
 
 SAFE = DisplayConfig()

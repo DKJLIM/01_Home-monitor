@@ -107,7 +107,8 @@ class ScreenRenderer:
     # ------------------------------------------------------------------
 
     def render(self, image: Image.Image, save_preview: str = None, full: bool = False,
-               mode: str = None, full_clear: bool = True, force_temp: int = None) -> None:
+               mode: str = None, full_clear: bool = True, force_temp: int = None,
+               kind: str = None) -> None:
         """
         Send a PIL Image to the display.
 
@@ -126,7 +127,8 @@ class ScreenRenderer:
 
         if not self.preview_mode and mode is not None:
             started = time.monotonic()
-            label = self._render_mode(image, full, mode, full_clear, force_temp)
+            label = self._render_mode(image, kind or ("full" if full else mode), mode,
+                                      full_clear, force_temp)
             temp = cpu_temp_c()
             logging.info("Image rendered to display [%s refresh, took %.2fs] cpu_temp=%s throttled=%s",
                          label, time.monotonic() - started,
@@ -170,21 +172,23 @@ class ScreenRenderer:
             self.epd.send_command(0xE5)
             self.epd.send_data(value)
 
-    def _render_mode(self, image, full, mode, full_clear, force_temp) -> str:
-        """Draw one frame in an explicit mode ("full", "fast" or "partial") and
-        return the label used for the log line.
+    def _render_mode(self, image, kind, mode, full_clear, force_temp) -> str:
+        """Draw one frame of the given `kind` ("full", "fast" or "partial") and
+        return it for the log line. `mode` is the profile's steady-state mode: it
+        decides how the panel is left afterwards.
 
-          full     init + (Clear) + display, then deep sleep.
-          fast     init_fast once, then display() per frame (both frames written,
-                   so it doesn't depend on the controller's memory); no sleep.
-          partial  init_part once, then display_Partial() per frame; no sleep.
-        A `full` frame in fast/partial mode is the periodic ghost-clearing refresh:
-        after it the panel is asleep (fast) or re-armed for partial updates.
+          full     init + (Clear) + display. Left asleep, or (partial mode) re-armed
+                   with init_part so the next frames can be partial.
+          fast     init_fast if not already in fast state, then display() (both frames
+                   written, so it doesn't depend on the controller's memory). Awake.
+          partial  init_part if not already in partial state, then display_Partial().
+                   Awake.
+        Switching between kinds just re-runs the matching init the next time.
         """
         epd = self.epd
         buf = epd.getbuffer(image)
 
-        if full or mode == "full":
+        if kind == "full" or mode == "full":
             logging.info("Performing full refresh%s", "" if full_clear else " (no Clear pass)")
             epd.init()
             if full_clear:
@@ -199,7 +203,7 @@ class ScreenRenderer:
                 self.sleep()
             return "full"
 
-        if mode == "fast":
+        if kind == "fast":
             if self._state != "fast":
                 epd.init_fast()
                 self._force_temperature(force_temp)
