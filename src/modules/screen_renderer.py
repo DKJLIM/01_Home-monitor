@@ -178,6 +178,11 @@ class ScreenRenderer:
                          f"{temp:.1f}C" if temp is not None else "n/a",
                          throttled_flags() or "n/a")
 
+    @property
+    def state(self) -> str:
+        """What the panel was last set up for: "asleep", "fast" or "part"."""
+        return self._state
+
     def render_window(self, image: Image.Image, box) -> bool:
         """Partial refresh of just one rectangle (x is rounded out to a multiple of 8).
         Same command sequence and pixel convention as the vendor display_Partial(),
@@ -208,7 +213,7 @@ class ScreenRenderer:
         self._window_times.append(time.monotonic() - started)
         if len(self._window_times) >= 30:
             times, self._window_times = self._window_times, []
-            logging.info("%d icon-window refreshes: avg %.2fs, max %.2fs",
+            logging.info("%d window refreshes: avg %.2fs, max %.2fs",
                          len(times), sum(times) / len(times), max(times))
         return True
 

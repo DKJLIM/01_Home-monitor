@@ -62,6 +62,12 @@ BODY_BOTTOM = DISPLAY_HEIGHT - FOOTER_H - 4
 WEATHER_QUADRANT = (0, 1)   # top-right
 STATUS_QUADRANT  = (1, 1)   # bottom-right
 
+# The header band is what the "live" mode refreshes every second (a small-window
+# partial refresh). Two extra rows take in the white edge under the black band.
+HEADER_BOX = (0, 0, DISPLAY_WIDTH, HEADER_H + 2)
+HEADER_ICON_SIZE = 92       # the big weather icon: large, and a little below centre
+HEADER_ICON_CY = 61
+
 
 def quadrant(row, col):
     """(left, top, right, bottom) of one quadrant of the body area."""
@@ -95,7 +101,8 @@ def _centered(draw, text, font, cx, y, fill):
 
 def draw_header(draw, renderer, forecast, phase=None):
     """Black header, three unequal sections (no dividers):
-    clock | date (weekday over date) | current weather (icon, temp, description)."""
+    clock | date (weekday over date) | current weather (icon, temp, description).
+    `phase` (0/1) animates the big weather icon; None draws it still."""
     draw.rectangle([(0, 0), (DISPLAY_WIDTH, HEADER_H)], fill=BLACK)
     now = time.localtime()
     font_clock = _font(renderer, 80)
@@ -106,7 +113,6 @@ def draw_header(draw, renderer, forecast, phase=None):
     clock_right = PADDING + draw.textlength("00:00:00", font=font_clock)
 
     # Weather, right-aligned.
-    icon = None
     if forecast is None:
         font_na = _font(renderer, 16)
         text = "Weather unavailable"
@@ -118,19 +124,13 @@ def draw_header(draw, renderer, forecast, phase=None):
         kind, desc = describe(forecast.code)
         temp_str = f"{round(forecast.temp)}°"
         hl_str = f"H {round(forecast.high)}°  L {round(forecast.low)}°"
-        icon_size, gap = 76, 10
+        icon_size, gap = HEADER_ICON_SIZE, 10
         text_w = max(draw.textlength(temp_str, font=font_temp),
                      draw.textlength(desc, font=font_small),
                      draw.textlength(hl_str, font=font_small))
         weather_left = DISPLAY_WIDTH - PADDING - (icon_size + gap + text_w)
-        icx = weather_left + icon_size / 2
-        draw_icon(draw, kind, icx, HEADER_H / 2, icon_size,
+        draw_icon(draw, kind, weather_left + icon_size / 2, HEADER_ICON_CY, icon_size,
                   fill=WHITE, bg=BLACK, is_day=forecast.is_day, phase=phase)
-        half = icon_size // 2 + 6
-        icon = {"kind": kind, "is_day": forecast.is_day, "cx": icx, "cy": HEADER_H / 2,
-                "size": icon_size,
-                "box": (int(icx - half), int(HEADER_H / 2 - half), int(icx + half) + 1,
-                        int(HEADER_H / 2 + half) + 1)}
         tx = weather_left + icon_size + gap
         draw.text((tx, 0), temp_str, font=font_temp, fill=WHITE)
         draw.text((tx, 68), desc, font=font_small, fill=WHITE)
@@ -140,7 +140,6 @@ def draw_header(draw, renderer, forecast, phase=None):
     cx = (clock_right + weather_left) / 2
     _centered(draw, time.strftime("%A", now), _font(renderer, 36), cx, 16, WHITE)
     _centered(draw, time.strftime("%d %B %Y", now).lstrip("0"), _font(renderer, 24), cx, 64, WHITE)
-    return icon
 
 
 def draw_widget_title(draw, text, font, left, right, y, aside=None, aside_font=None):
@@ -346,6 +345,44 @@ class ArrivalsFeed:
             return list(self._data) if fresh else []
 
 
+class ForecastFeed:
+    """Same idea as ArrivalsFeed for the weather: the lookup runs in a background
+    thread so a slow request can't freeze the 1 Hz clock. WeatherClient already
+    caches the real download, so polling it every `max_age` seconds is cheap; this
+    also keeps the past/current hour flags in the strip fresh."""
+
+    def __init__(self, weather):
+        self._weather = weather
+        self._lock = threading.Lock()
+        self._forecast, self._tried_at, self._thread = None, -1e9, None
+
+    def _fetch(self):
+        try:
+            forecast = self._weather.get_forecast()
+        except Exception as exc:                       # never let weather break the screen
+            logging.warning("Weather unavailable: %s", exc)
+            return
+        if forecast is not None:
+            with self._lock:
+                self._forecast = forecast
+
+    def get(self, max_age=20):
+        now = time.monotonic()
+        with self._lock:
+            busy = self._thread is not None and self._thread.is_alive()
+            if now - self._tried_at >= max_age and not busy:
+                self._tried_at = now
+                self._thread = threading.Thread(target=self._fetch, daemon=True)
+                self._thread.start()
+                thread, first = self._thread, self._forecast is None
+            else:
+                thread, first = None, False
+        if first:
+            thread.join(timeout=15)             # first call only: wait so frame 1 has weather
+        with self._lock:
+            return self._forecast
+
+
 _feeds = {}
 
 
@@ -357,39 +394,91 @@ def get_arrivals_cached(tfl, max_age):
 
 
 def render_once(renderer, tfl, fonts, save_preview=None, full=False, weather=None,
-                display_cfg=None, kind=None, phase=None):
+                display_cfg=None, kind=None, phase=None, forecast=False):
+    """Draw the whole dashboard and send it to the panel; returns the image.
+    forecast=False means "look it up via `weather`"; pass a Forecast (or None for
+    "no weather") to use that instead."""
     font_clock, font_date, font_section, font_row, font_label = fonts
 
     arrivals = get_arrivals_cached(tfl, display_cfg.data_refresh_seconds if display_cfg else 0)
 
-    forecast = None
-    if weather is not None:
-        try:
-            forecast = weather.get_forecast()   # cached; refetched per config.ini
-        except Exception as exc:                # never let weather break the trains
-            logging.warning("Weather unavailable: %s", exc)
+    if forecast is False:
+        forecast = None
+        if weather is not None:
+            try:
+                forecast = weather.get_forecast()   # cached; refetched per config.ini
+            except Exception as exc:                # never let weather break the trains
+                logging.warning("Weather unavailable: %s", exc)
 
     img  = renderer.new_canvas()
     draw = ImageDraw.Draw(img)
 
-    # Weather animation: two-state toggle each second, only when redrawing fast enough to show it
+    # Only the big header icon animates (two-state); the strip's icons stay still.
     if phase is None and display_cfg and display_cfg.animating:
         phase = int(time.time()) % 2
-    icon = draw_header(draw, renderer, forecast, phase)
+    draw_header(draw, renderer, forecast, phase)
     draw_trains(draw, arrivals, font_section, font_label, font_row,
                 start_y=BODY_TOP, bottom=BODY_BOTTOM)
     if forecast:
-        draw_weather_strip(draw, forecast, renderer, quadrant(*WEATHER_QUADRANT), phase)
+        draw_weather_strip(draw, forecast, renderer, quadrant(*WEATHER_QUADRANT))
     draw_status(draw, renderer, quadrant(*STATUS_QUADRANT))
     draw_footer(draw, font_label)
 
     if display_cfg is None:
         renderer.render(img, save_preview=save_preview, full=full)
     else:
-        renderer.render(img, save_preview=save_preview, full=full, mode=display_cfg.mode,
+        # "live" drives the panel in partial mode between its periodic clean-ups
+        mode = "partial" if display_cfg.mode == "live" else display_cfg.mode
+        renderer.render(img, save_preview=save_preview, full=full, mode=mode,
                         full_clear=display_cfg.full_clear, force_temp=display_cfg.force_temp,
                         kind=kind)
-    return img, icon
+    return img
+
+
+class LiveState:
+    """Schedule memory for the "live" mode."""
+
+    def __init__(self):
+        self.img = None                         # last whole-screen image (header gets redrawn onto it)
+        self.t_full = self.t_fast = self.t_body = -1e9
+
+
+def live_frame(state, renderer, tfl, fonts, forecast_feed, cfg, tick):
+    """One tick of the live mode. Returns what was drawn: "full", "fast", "partial"
+    (whole screen) or "header" (just the top band, the once-a-second frame).
+
+    Priority when several are due: full > fast > whole-screen partial > header.
+    A whole-screen partial also follows a fast or full refresh to re-arm the panel
+    for partial updates (a header window can only be drawn while it is armed)."""
+    now = time.monotonic()
+    forecast = forecast_feed.get()
+    phase = tick % 2 if cfg.animating else None
+
+    if state.img is None or now - state.t_full >= cfg.full_refresh_minutes * 60:
+        kind = "full"
+    elif cfg.fast_refresh_minutes and now - state.t_fast >= cfg.fast_refresh_minutes * 60:
+        kind = "fast"
+    elif (renderer.state != "part"
+          or (cfg.body_refresh_seconds and now - state.t_body >= cfg.body_refresh_seconds)):
+        kind = "partial"
+    else:
+        kind = "header"
+
+    if kind == "header":
+        frame = state.img.copy()
+        draw_header(ImageDraw.Draw(frame), renderer, forecast, phase)
+        if renderer.render_window(frame, HEADER_BOX):
+            return "header"
+        kind = "partial"                        # panel wasn't armed after all
+
+    state.img = render_once(renderer, tfl, fonts, full=(kind == "full"), display_cfg=cfg,
+                            kind=kind, phase=phase, forecast=forecast)
+    state.t_body = now
+    if kind == "full":
+        state.t_full = state.t_fast = now
+    elif kind == "fast":
+        state.t_fast = now
+    return kind
 
 
 def main(preview_only=False):
@@ -417,6 +506,7 @@ def main(preview_only=False):
 
     cycle = 0
     tick = 0                      # animation frame counter: the icon flips on every update
+    live, forecast_feed = None, ForecastFeed(weather)
     last_cfg, profile_start, expired = None, time.monotonic(), False
     try:
         while True:
@@ -427,7 +517,7 @@ def main(preview_only=False):
                 logging.info("Display profile: %s%s", cfg.describe(),
                              f" — safe fallback after {cfg.test_minutes} min"
                              if cfg.experimental and cfg.test_minutes else "")
-                last_cfg, profile_start, expired, cycle = cfg, cycle_start, False, 0
+                last_cfg, profile_start, expired, cycle, live = cfg, cycle_start, False, 0, None
             if (cfg.experimental and cfg.test_minutes
                     and cycle_start - profile_start > cfg.test_minutes * 60):
                 if not expired:
@@ -438,50 +528,41 @@ def main(preview_only=False):
                 cfg = SAFE
 
             cycle += 1
+            interval = cfg.header_refresh_seconds if cfg.mode == "live" else cfg.refresh_seconds
+            kind = None
             try:
-                # The first frame of a profile is a full refresh (clean baseline). After
-                # that, every `full_every`-th frame is the clearing refresh (full or fast,
-                # per config) and the rest use the profile's mode.
-                if cfg.mode == "full" or cycle == 1:
-                    kind = "full"
-                elif cycle % cfg.full_every == 0:
-                    kind = cfg.periodic_refresh
-                else:
-                    kind = cfg.mode
                 tick += 1
-                frame, icon = render_once(renderer, tfl, fonts, full=(kind == "full"),
-                                          weather=weather, display_cfg=cfg, kind=kind,
-                                          phase=tick % 2 if cfg.animating else None)
-
-                # Between screen updates, flip just the big header icon (a small window
-                # refresh) as fast as the panel allows, leaving time for the next update.
-                if cfg.animate_seconds and cfg.mode == "partial" and icon and frame:
-                    deadline = cycle_start + cfg.refresh_seconds - 1.0
-                    while time.monotonic() < deadline:
-                        step = time.monotonic()
-                        tick += 1
-                        pose = frame.copy()
-                        pen = ImageDraw.Draw(pose)
-                        pen.rectangle(icon["box"], fill=BLACK)
-                        draw_icon(pen, icon["kind"], icon["cx"], icon["cy"], icon["size"],
-                                  fill=WHITE, bg=BLACK, is_day=icon["is_day"], phase=tick % 2)
-                        if not renderer.render_window(pose, icon["box"]):
-                            break          # panel not in partial state (e.g. after a fast refresh)
-                        time.sleep(max(0.0, cfg.animate_seconds - (time.monotonic() - step)))
+                if cfg.mode == "live":
+                    live = live or LiveState()
+                    kind = live_frame(live, renderer, tfl, fonts, forecast_feed, cfg, tick)
+                else:
+                    # The first frame of a profile is a full refresh (clean baseline). After
+                    # that, every `full_every`-th frame is the clearing refresh (full or fast,
+                    # per config) and the rest use the profile's mode.
+                    if cfg.mode == "full" or cycle == 1:
+                        kind = "full"
+                    elif cycle % cfg.full_every == 0:
+                        kind = cfg.periodic_refresh
+                    else:
+                        kind = cfg.mode
+                    render_once(renderer, tfl, fonts, full=(kind == "full"), weather=weather,
+                                display_cfg=cfg, kind=kind, phase=tick % 2 if cfg.animating else None)
             except Exception as exc:
                 # Log the error but keep the loop running
                 logging.error("Render error (will retry next cycle): %s", exc)
 
             elapsed = time.monotonic() - cycle_start
-            if elapsed < cfg.refresh_seconds:
+            if elapsed < interval:
                 logging.debug("Cycle took %.2fs", elapsed)
-                time.sleep(cfg.refresh_seconds - elapsed)
+                time.sleep(interval - elapsed)
             else:
                 # Overran the interval: still pause before the next frame so a stall
-                # can't be followed by a burst of refreshes.
-                gap = min(cfg.refresh_seconds, 5)
-                logging.warning("Cycle took %.1fs, longer than the %ds interval — waiting %ds",
-                                elapsed, cfg.refresh_seconds, gap)
+                # can't be followed by a burst of refreshes. (A full or fast refresh
+                # is expected to take several seconds, so only warn for the quick ones.)
+                gap = min(interval, 5)
+                if kind not in ("full", "fast"):
+                    logging.warning("Cycle took %.1fs, longer than the %gs interval — waiting %gs",
+                                    elapsed, interval, gap)
                 time.sleep(gap)
 
     except KeyboardInterrupt:

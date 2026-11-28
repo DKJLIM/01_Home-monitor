@@ -18,9 +18,11 @@ between two poses (phase % 2) -- call it with the current second and the icon
 flips once a second:
     rain / drizzle / snow   neighbouring drops (flakes) swap high and low
     thunder                 the bolt switches on and off
-    clear / partly (sun)    the rays swap between two angles
+    clear / partly (day)    the sun's rays swap between two angles
+    clear / partly (night)  sparkles around the moon swap between two sets of spots
+    cloud / partly          the cloud drifts a little left and right
     fog                     the lines shift sideways and back
-Clouds and the moon stay still.
+Every weather state animates.
 """
 
 import math
@@ -41,10 +43,26 @@ def _sun(draw, cx, cy, size, fill, bg, phase=None):
                   fill=fill, width=max(2, int(size / 18)))
 
 
+def _sparkle(draw, x, y, r, fill):
+    """A small four-point star."""
+    k = 0.28 * r
+    draw.polygon([(x, y - r), (x + k, y - k), (x + r, y), (x + k, y + k),
+                  (x, y + r), (x - k, y + k), (x - r, y), (x - k, y - k)], fill=fill)
+
+
+# Where the stars sit around a moon, as fractions of its size. Two sets: the icon
+# shows set 0 or set 1, so the stars appear to twinkle.
+_STAR_SETS = (((0.36, -0.30), (-0.36, 0.30)),
+              ((0.42, 0.10), (-0.30, -0.38)))
+
+
 def _moon(draw, cx, cy, size, fill, bg, phase=None):
     r = size * 0.32
     _circle(draw, cx, cy, r, fill)
     _circle(draw, cx + r * 0.55, cy - r * 0.35, r * 0.85, bg)   # bite out of it
+    if phase is not None:
+        for dx, dy in _STAR_SETS[phase % 2]:
+            _sparkle(draw, cx + dx * size, cy + dy * size, 0.075 * size, fill)
 
 
 def _cloud(draw, cx, cy, size, fill):
@@ -71,19 +89,21 @@ def draw_icon(draw, kind, cx, cy, size, fill=0, bg=255, is_day=True, phase=None)
         if is_day:
             _sun(draw, cx, cy, s, fill, bg, phase)
         else:
-            _moon(draw, cx, cy, s, fill, bg)
+            _moon(draw, cx, cy, s, fill, bg, phase)
 
     elif kind == "partly":
-        # small sun/moon peeking out behind a cloud
+        # small sun/moon peeking out behind a cloud that drifts a little
+        drift = 0.0 if phase is None else (0.03 * s if phase % 2 == 0 else -0.03 * s)
         if is_day:
             _sun(draw, cx - 0.17 * s, cy - 0.15 * s, s * 0.62, fill, bg, phase)
         else:
-            _moon(draw, cx - 0.17 * s, cy - 0.15 * s, s * 0.62, fill, bg)
-        _cloud(draw, cx + 0.06 * s, cy + 0.12 * s, s * 0.82, bg)       # knock-out ring
-        _cloud(draw, cx + 0.06 * s, cy + 0.12 * s, s * 0.74, fill)
+            _moon(draw, cx - 0.17 * s, cy - 0.15 * s, s * 0.62, fill, bg, phase)
+        _cloud(draw, cx + 0.06 * s + drift, cy + 0.12 * s, s * 0.82, bg)       # knock-out ring
+        _cloud(draw, cx + 0.06 * s + drift, cy + 0.12 * s, s * 0.74, fill)
 
     elif kind == "cloud":
-        _cloud(draw, cx, cy - 0.04 * s, s * 0.95, fill)
+        drift = 0.0 if phase is None else (0.045 * s if phase % 2 == 0 else -0.045 * s)
+        _cloud(draw, cx + drift, cy - 0.04 * s, s * 0.95, fill)
 
     elif kind == "fog":
         for i, (dx, half) in enumerate([(0.0, 0.34), (0.06, 0.28), (-0.04, 0.34)]):
@@ -120,4 +140,5 @@ def draw_icon(draw, kind, cx, cy, size, fill=0, bg=255, is_day=True, phase=None)
             draw.polygon(bolt, outline=fill)
 
     else:  # unknown -> generic cloud
-        _cloud(draw, cx, cy, s * 0.95, fill)
+        drift = 0.0 if phase is None else (0.045 * s if phase % 2 == 0 else -0.045 * s)
+        _cloud(draw, cx + drift, cy, s * 0.95, fill)

@@ -17,6 +17,11 @@ Modes (all use the panel's built-in waveforms; nothing custom is loaded):
 The clearing refresh is a full one by default; `periodic_refresh = fast` makes it a
 fast one instead (e.g. 5 quiet partial updates, then one fast flash).
 
+    live     the dashboard's real-time mode: partial refresh of just the header band
+             (clock, date, weather icon) every `header_refresh_seconds`, with a
+             whole-screen partial every `body_refresh_seconds`, a fast refresh every
+             `fast_refresh_minutes` and a full refresh every `full_refresh_minutes`.
+
 Safety: a profile that is not the safe default (refresh below 60 s, a mode other
 than "full", or a forced temperature) only lasts `test_minutes`, after which the
 dashboard falls back to the safe default by itself until the config changes.
@@ -31,10 +36,10 @@ from typing import Optional
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CONFIG_PATHS = (REPO_ROOT / "config.ini", REPO_ROOT / "config.local.ini")
 
-MODES = ("full", "fast", "partial")
+MODES = ("full", "fast", "partial", "live")
 PERIODIC_KINDS = ("full", "fast")
 MIN_REFRESH_SECONDS = 1
-MIN_ANIMATE_SECONDS = 0.3   # the panel can't flip faster than ~0.55 s anyway
+MIN_HEADER_SECONDS = 0.5   # a header window refresh takes ~0.45 s on this panel
 # Forced-temperature (register 0xE5) values we accept. The panel treats the value as
 # a temperature and picks a built-in waveform to match; the vendor uses 0x5A (fast)
 # and 0x6E (partial). Anything outside this range is rejected, not tried.
@@ -52,14 +57,17 @@ class DisplayConfig:
     test_minutes: int = 0              # experimental profile lifetime; 0 = no limit
     data_refresh_seconds: int = 30     # minimum age before TfL data is re-fetched
     animate: str = "auto"              # weather icon animation: auto | on | off
-    animate_seconds: float = 0.0       # partial mode: flip the big header icon this often
-                                       # between screen updates (0 = off)
+    # --- "live" mode schedule (ignored by the other modes) ---
+    header_refresh_seconds: float = 1.0   # partial refresh of just the header band
+    body_refresh_seconds: int = 30        # whole-screen partial refresh (trains, weather, status); 0 = never
+    fast_refresh_minutes: float = 5.0     # whole-screen fast refresh to clear ghosting; 0 = never
+    full_refresh_minutes: float = 60.0    # whole-screen full refresh (the deep clean)
 
     @property
     def animating(self) -> bool:
         """auto = animate only when the screen redraws every 3 s or faster."""
         return (self.animate == "on"
-                or (self.animate == "auto" and (self.refresh_seconds <= 3 or self.animate_seconds > 0)))
+                or (self.animate == "auto" and (self.refresh_seconds <= 3 or self.mode == "live")))
 
     @property
     def experimental(self) -> bool:
@@ -96,12 +104,21 @@ class DisplayConfig:
         values["test_minutes"] = number("test_minutes", 0, cfg.test_minutes)
         values["data_refresh_seconds"] = number("data_refresh_seconds", 5, cfg.data_refresh_seconds)
 
-        raw = sec.get("animate_seconds", "").strip()
-        if raw:
+        def decimal(key, minimum, default):
+            raw = sec.get(key, "").strip()
+            if not raw:
+                return default
             try:
-                values["animate_seconds"] = 0.0 if float(raw) <= 0 else max(MIN_ANIMATE_SECONDS, float(raw))
+                return max(minimum, float(raw))
             except ValueError:
-                logging.warning("config: [display] animate_seconds must be a number, got %r", raw)
+                logging.warning("config: [display] %s must be a number, got %r", key, raw)
+                return default
+
+        values["header_refresh_seconds"] = decimal("header_refresh_seconds", MIN_HEADER_SECONDS,
+                                                   cfg.header_refresh_seconds)
+        values["body_refresh_seconds"] = number("body_refresh_seconds", 0, cfg.body_refresh_seconds)
+        values["fast_refresh_minutes"] = decimal("fast_refresh_minutes", 0.0, cfg.fast_refresh_minutes)
+        values["full_refresh_minutes"] = decimal("full_refresh_minutes", 1.0, cfg.full_refresh_minutes)
 
         mode = sec.get("mode", cfg.mode).strip().lower()
         if mode in MODES:
@@ -139,11 +156,15 @@ class DisplayConfig:
 
     def describe(self) -> str:
         temp = f" force_temp=0x{self.force_temp:02X}" if self.force_temp is not None else ""
-        anim = f", icon flips every {self.animate_seconds:g}s" if self.animate_seconds else ""
+        if self.mode == "live":
+            body = f"{self.body_refresh_seconds}s" if self.body_refresh_seconds else "never"
+            fast = f"{self.fast_refresh_minutes:g} min" if self.fast_refresh_minutes else "never"
+            return (f"mode=live: header every {self.header_refresh_seconds:g}s, body {body}, "
+                    f"fast refresh {fast}, full refresh {self.full_refresh_minutes:g} min{temp}")
         if self.mode == "full":
             return f"mode=full every {self.refresh_seconds}s{' (no Clear)' if not self.full_clear else ''}"
         return (f"mode={self.mode} every {self.refresh_seconds}s, a {self.periodic_refresh} refresh "
-                f"every {self.full_every}{' (no Clear)' if self.periodic_refresh == 'full' and not self.full_clear else ''}{temp}{anim}")
+                f"every {self.full_every}{' (no Clear)' if self.periodic_refresh == 'full' and not self.full_clear else ''}{temp}")
 
 
 SAFE = DisplayConfig()
