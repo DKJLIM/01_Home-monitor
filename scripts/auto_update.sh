@@ -21,6 +21,14 @@ PYTHON="$REPO_DIR/.venv/bin/python"
 
 cd "$REPO_DIR"
 
+# Only follow $BRANCH. If the Pi has been switched to another branch for testing
+# (e.g. dev/custom-luts), leave it alone instead of merging $BRANCH into it.
+CURRENT="$(git rev-parse --abbrev-ref HEAD)"
+if [ "$CURRENT" != "$BRANCH" ]; then
+    echo "on branch $CURRENT (auto-update follows $BRANCH) — skipping"
+    exit 0
+fi
+
 git fetch --quiet origin "$BRANCH"
 OLD="$(git rev-parse HEAD)"
 NEW="$(git rev-parse "origin/$BRANCH")"
@@ -64,6 +72,12 @@ if ! git diff --quiet "$OLD" "$NEW" -- requirements.txt pyproject.toml; then
     echo "WARNING: dependencies changed — run ./scripts/start.sh to install them" >&2
 fi
 
-echo "restarting $SERVICE"
-sudo -n systemctl restart "$SERVICE"
-echo "now running ${NEW:0:7}"
+# Restart only if code or dependencies changed. Docs, scripts and config.ini don't
+# need it (config.ini is re-read on every refresh), so those updates cost no flash.
+if git diff --name-only "$OLD" "$NEW" | grep -qE '^(src/|pyproject\.toml$|requirements\.txt$)'; then
+    echo "restarting $SERVICE"
+    sudo -n systemctl restart "$SERVICE"
+else
+    echo "no code changes — leaving $SERVICE running"
+fi
+echo "now at ${NEW:0:7}"

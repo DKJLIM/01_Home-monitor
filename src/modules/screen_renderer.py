@@ -10,6 +10,7 @@ without physical hardware (saves a PNG instead of driving the display).
 
 import logging
 import sys
+import time
 from pathlib import Path
 from PIL import Image, ImageFont
 
@@ -56,6 +57,7 @@ class ScreenRenderer:
         self.preview_mode = preview_mode
         self.epd = None
         self._asleep = True   # panel starts un-initialised; every refresh wakes it itself
+        self._state = "asleep"   # asleep | fast | part  (what the panel was last set up for)
 
         if not preview_mode:
             if LIBDIR.exists():
@@ -98,12 +100,14 @@ class ScreenRenderer:
             logging.info("Display going to sleep")
             self.epd.sleep()
             self._asleep = True
+            self._state = "asleep"
 
     # ------------------------------------------------------------------
     # Rendering
     # ------------------------------------------------------------------
 
-    def render(self, image: Image.Image, save_preview: str = None, full: bool = False) -> None:
+    def render(self, image: Image.Image, save_preview: str = None, full: bool = False,
+               mode: str = None, full_clear: bool = True, force_temp: int = None) -> None:
         """
         Send a PIL Image to the display.
 
@@ -119,6 +123,16 @@ class ScreenRenderer:
         if save_preview:
             image.save(save_preview)
             logging.info("Preview saved to %s", save_preview)
+
+        if not self.preview_mode and mode is not None:
+            started = time.monotonic()
+            label = self._render_mode(image, full, mode, full_clear, force_temp)
+            temp = cpu_temp_c()
+            logging.info("Image rendered to display [%s refresh, took %.2fs] cpu_temp=%s throttled=%s",
+                         label, time.monotonic() - started,
+                         f"{temp:.1f}C" if temp is not None else "n/a",
+                         throttled_flags() or "n/a")
+            return
 
         if not self.preview_mode:
             if SLEEP_BETWEEN_REFRESHES:
@@ -147,6 +161,61 @@ class ScreenRenderer:
                          "full" if full else "partial",
                          f"{temp:.1f}C" if temp is not None else "n/a",
                          throttled_flags() or "n/a")
+
+    def _force_temperature(self, value) -> None:
+        """Override the forced temperature (register 0xE5) the init sequence set.
+        The panel picks a built-in waveform to match; no custom waveform is loaded."""
+        if value is not None:
+            logging.info("Forcing temperature register 0xE5 = 0x%02X", value)
+            self.epd.send_command(0xE5)
+            self.epd.send_data(value)
+
+    def _render_mode(self, image, full, mode, full_clear, force_temp) -> str:
+        """Draw one frame in an explicit mode ("full", "fast" or "partial") and
+        return the label used for the log line.
+
+          full     init + (Clear) + display, then deep sleep.
+          fast     init_fast once, then display() per frame (both frames written,
+                   so it doesn't depend on the controller's memory); no sleep.
+          partial  init_part once, then display_Partial() per frame; no sleep.
+        A `full` frame in fast/partial mode is the periodic ghost-clearing refresh:
+        after it the panel is asleep (fast) or re-armed for partial updates.
+        """
+        epd = self.epd
+        buf = epd.getbuffer(image)
+
+        if full or mode == "full":
+            logging.info("Performing full refresh%s", "" if full_clear else " (no Clear pass)")
+            epd.init()
+            if full_clear:
+                epd.Clear()
+            epd.display(buf)
+            self._asleep = False
+            if mode == "partial":
+                epd.init_part()           # partial updates need the panel awake in partial mode
+                self._force_temperature(force_temp)
+                self._state = "part"
+            else:
+                self.sleep()
+            return "full"
+
+        if mode == "fast":
+            if self._state != "fast":
+                epd.init_fast()
+                self._force_temperature(force_temp)
+                self._state = "fast"
+            epd.display(buf)
+            self._asleep = False
+            return "fast"
+
+        # partial
+        if self._state != "part":
+            epd.init_part()
+            self._force_temperature(force_temp)
+            self._state = "part"
+        epd.display_Partial(buf, 0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT)
+        self._asleep = False
+        return "partial"
 
     # ------------------------------------------------------------------
     # Helpers

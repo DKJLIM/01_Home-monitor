@@ -4,10 +4,9 @@
 run.py
 ------
 Main entry point for the home monitor.
-Renders the dashboard to the e-ink display and refreshes every 60 seconds,
-using a fast partial refresh. Every 10 minutes (FULL_REFRESH_EVERY cycles) it
-instead does a full refresh, which clears the ghosting partial refreshes
-leave behind over time.
+Renders the dashboard to the e-ink display. How often, and in which e-paper
+mode (full / fast / partial), comes from the [display] section of config.ini
+(see src/modules/display_config.py); the default is a full refresh each minute.
 
 Usage:
     python src/run.py            # run forever, driving the physical display
@@ -30,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).parent / "modules"))
 
 from screen_renderer import ScreenRenderer, DISPLAY_WIDTH, DISPLAY_HEIGHT
 from tfl_client import TflClient
+from display_config import DisplayConfig, SAFE
 from weather_client import WeatherClient, describe
 from weather_icons import draw_icon
 
@@ -42,9 +42,6 @@ logging.basicConfig(
     format="%(asctime)s  %(levelname)-8s  %(message)s",
     datefmt="%H:%M:%S",
 )
-
-REFRESH_INTERVAL = 60  # seconds between display updates (every update is a full refresh)
-FULL_REFRESH_EVERY = 1  # every update is a full refresh, then the panel sleeps
 
 # ── Layout constants ───────────────────────────────────────────────────────────
 BLACK      = 0
@@ -295,12 +292,34 @@ def draw_footer(draw, font_label):
               font=font_label, fill=MID_GREY)
 
 
-def render_once(renderer, tfl, fonts, save_preview=None, full=False, weather=None):
-    font_clock, font_date, font_section, font_row, font_label = fonts
+_arrivals_cache = {"at": 0.0, "data": []}
 
+
+def get_arrivals_cached(tfl, max_age):
+    """TfL arrivals, re-fetched only when the cached copy is older than max_age
+    seconds. (At a 10 s refresh the network round trip would otherwise dominate.)
+    If a fetch fails (the client returns []), the last good list is kept for up
+    to 10 minutes."""
+    now = time.monotonic()
+    age = now - _arrivals_cache["at"]
+    if _arrivals_cache["data"] and age < max_age:
+        return _arrivals_cache["data"]
     logging.info("Fetching TfL arrivals…")
     arrivals = tfl.get_arrivals()
+    if arrivals:
+        _arrivals_cache.update(at=now, data=arrivals)
+    elif _arrivals_cache["data"] and age < 600:
+        logging.warning("TfL fetch returned nothing — showing the last good list (%.0fs old)", age)
+        arrivals = _arrivals_cache["data"]
     logging.info("Got %d arrivals", len(arrivals))
+    return arrivals
+
+
+def render_once(renderer, tfl, fonts, save_preview=None, full=False, weather=None,
+                display_cfg=None):
+    font_clock, font_date, font_section, font_row, font_label = fonts
+
+    arrivals = get_arrivals_cached(tfl, display_cfg.data_refresh_seconds if display_cfg else 0)
 
     forecast = None
     if weather is not None:
@@ -320,7 +339,11 @@ def render_once(renderer, tfl, fonts, save_preview=None, full=False, weather=Non
     draw_status(draw, renderer, quadrant(*STATUS_QUADRANT))
     draw_footer(draw, font_label)
 
-    renderer.render(img, save_preview=save_preview, full=full)
+    if display_cfg is None:
+        renderer.render(img, save_preview=save_preview, full=full)
+    else:
+        renderer.render(img, save_preview=save_preview, full=full, mode=display_cfg.mode,
+                        full_clear=display_cfg.full_clear, force_temp=display_cfg.force_temp)
 
 
 def main(preview_only=False):
@@ -347,18 +370,45 @@ def main(preview_only=False):
     renderer.clear()
 
     cycle = 0
+    last_cfg, profile_start, expired = None, time.monotonic(), False
     try:
         while True:
+            cycle_start = time.monotonic()
+            cfg = DisplayConfig.load()          # re-read each cycle: config edits apply live
+
+            if cfg != last_cfg:                 # new profile: restart its counters and clock
+                logging.info("Display profile: %s%s", cfg.describe(),
+                             f" — safe fallback after {cfg.test_minutes} min"
+                             if cfg.experimental and cfg.test_minutes else "")
+                last_cfg, profile_start, expired, cycle = cfg, cycle_start, False, 0
+            if (cfg.experimental and cfg.test_minutes
+                    and cycle_start - profile_start > cfg.test_minutes * 60):
+                if not expired:
+                    logging.warning("Test window of %d min is over — reverting to the safe "
+                                    "profile (%s) until the config changes",
+                                    cfg.test_minutes, SAFE.describe())
+                    expired = True
+                cfg = SAFE
+
             cycle += 1
             try:
-                full_refresh = (cycle % FULL_REFRESH_EVERY == 0)
-                render_once(renderer, tfl, fonts, full=full_refresh, weather=weather)
+                # The first frame of a profile is a full refresh (clean baseline); after
+                # that every `full_every`-th is, to clear ghosting.
+                full_refresh = cfg.mode == "full" or cycle == 1 or cycle % cfg.full_every == 0
+                render_once(renderer, tfl, fonts, full=full_refresh, weather=weather,
+                            display_cfg=cfg)
             except Exception as exc:
                 # Log the error but keep the loop running
                 logging.error("Render error (will retry next cycle): %s", exc)
 
-            logging.info("Sleeping %ds until next refresh…", REFRESH_INTERVAL)
-            time.sleep(REFRESH_INTERVAL)
+            elapsed = time.monotonic() - cycle_start
+            delay = cfg.refresh_seconds - elapsed
+            if delay > 0:
+                logging.info("Cycle took %.1fs — sleeping %.1fs", elapsed, delay)
+                time.sleep(delay)
+            else:
+                logging.warning("Cycle took %.1fs, longer than the %ds interval",
+                                elapsed, cfg.refresh_seconds)
 
     except KeyboardInterrupt:
         logging.info("Interrupted — putting display to sleep")

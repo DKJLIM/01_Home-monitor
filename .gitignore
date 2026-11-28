@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 status.json
 tunnel_url.txt
+config.local.ini
