@@ -203,7 +203,7 @@ waveforms (`[display] mode = live`, see `config.ini`):
 
 - **Only the big header icon animates**, as a simple two-state toggle each second. The
   weather strip's icons are still. Every weather state animates: sun (rays swap), moon
-  (sparkles swap), cloud (drifts), partly cloudy (both), fog (lines shift), rain/drizzle
+  (sparkles swap), overcast (two clouds drift diagonally, one up and one down, then swap), partly cloudy (sun rays or moon sparkles swap while its cloud drifts), fog (lines shift), rain/drizzle
   and snow (drops/flakes swap high and low), thunder (bolt flashes).
 - Priority when several are due: full > fast > body > header. A whole-screen partial
   follows every fast/full refresh to re-arm the panel, because a header window can only

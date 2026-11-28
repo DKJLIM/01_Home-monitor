@@ -20,7 +20,8 @@ flips once a second:
     thunder                 the bolt switches on and off
     clear / partly (day)    the sun's rays swap between two angles
     clear / partly (night)  sparkles around the moon swap between two sets of spots
-    cloud / partly          the cloud drifts a little left and right
+    cloud (overcast)        two clouds drift diagonally, one up and one down, then swap
+    partly                  the cloud drifts a little left and right
     fog                     the lines shift sideways and back
 Every weather state animates.
 """
@@ -73,6 +74,21 @@ def _cloud(draw, cx, cy, size, fill):
     draw.rectangle([(cx - 0.22 * s, cy + 0.02 * s), (cx + 0.24 * s, cy + 0.21 * s)], fill=fill)
 
 
+def _two_clouds(draw, cx, cy, s, fill, bg, phase=None):
+    """Overcast: a big cloud behind a smaller one in front, drifting along a diagonal
+    in opposite directions: while one slides up and to the right the other slides down
+    and to the left, then they swap. phase=None draws them at rest."""
+    step = 0.05 * s
+    dx = dy = 0.0
+    if phase is not None:
+        sign = 1 if phase % 2 == 0 else -1
+        dx, dy = sign * step, -sign * step                 # the up-right direction
+    # back cloud (larger, upper left) moves with +d; front cloud (smaller, lower right) with -d
+    _cloud(draw, cx - 0.13 * s + dx, cy - 0.04 * s + dy, s * 0.80, fill)
+    _cloud(draw, cx + 0.12 * s - dx, cy + 0.16 * s - dy, s * 0.76, bg)     # knock-out ring
+    _cloud(draw, cx + 0.12 * s - dx, cy + 0.16 * s - dy, s * 0.66, fill)
+
+
 def _swing(i, phase, amount):
     """Vertical offset for item i: +amount or -amount, neighbours opposite, and
     everything swapping when the phase flips. 0 for the still icon."""
@@ -102,8 +118,7 @@ def draw_icon(draw, kind, cx, cy, size, fill=0, bg=255, is_day=True, phase=None)
         _cloud(draw, cx + 0.06 * s + drift, cy + 0.12 * s, s * 0.74, fill)
 
     elif kind == "cloud":
-        drift = 0.0 if phase is None else (0.045 * s if phase % 2 == 0 else -0.045 * s)
-        _cloud(draw, cx + drift, cy - 0.04 * s, s * 0.95, fill)
+        _two_clouds(draw, cx, cy, s, fill, bg, phase)
 
     elif kind == "fog":
         for i, (dx, half) in enumerate([(0.0, 0.34), (0.06, 0.28), (-0.04, 0.34)]):
@@ -139,6 +154,5 @@ def draw_icon(draw, kind, cx, cy, size, fill=0, bg=255, is_day=True, phase=None)
             draw.polygon(bolt, fill=bg)
             draw.polygon(bolt, outline=fill)
 
-    else:  # unknown -> generic cloud
-        drift = 0.0 if phase is None else (0.045 * s if phase % 2 == 0 else -0.045 * s)
-        _cloud(draw, cx + drift, cy, s * 0.95, fill)
+    else:  # unknown -> generic overcast
+        _two_clouds(draw, cx, cy, s, fill, bg, phase)
