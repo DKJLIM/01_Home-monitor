@@ -19,6 +19,7 @@ import json
 import logging
 import re
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -292,27 +293,59 @@ def draw_footer(draw, font_label):
               font=font_label, fill=MID_GREY)
 
 
-_arrivals_cache = {"at": 0.0, "data": []}
+class ArrivalsFeed:
+    """TfL arrivals kept fresh by a background thread, so a slow or timed-out
+    request never delays a screen refresh (essential at a 1 s refresh, where the
+    clock would visibly freeze). `get(max_age)` returns the latest good list at
+    once; max_age is the minimum time between fetch attempts. A list older than
+    10 minutes is dropped rather than shown. Only the very first call waits for
+    data, so the first frame has something to draw."""
+
+    STALE_AFTER = 600
+
+    def __init__(self, tfl):
+        self._tfl = tfl
+        self._lock = threading.Lock()
+        self._data, self._data_at, self._tried_at = [], 0.0, -1e9
+        self._thread = None
+
+    def _fetch(self):
+        logging.info("Fetching TfL arrivals…")
+        arrivals = self._tfl.get_arrivals()        # returns [] on any error
+        with self._lock:
+            if arrivals:
+                self._data, self._data_at = arrivals, time.monotonic()
+                logging.info("Got %d arrivals", len(arrivals))
+            else:
+                logging.warning("TfL fetch returned nothing — keeping the last good list")
+
+    def get(self, max_age):
+        now = time.monotonic()
+        with self._lock:
+            busy = self._thread is not None and self._thread.is_alive()
+            due = now - self._tried_at >= max_age
+            if due and not busy:
+                self._tried_at = now
+                self._thread = threading.Thread(target=self._fetch, daemon=True)
+                self._thread.start()
+                thread, first = self._thread, not self._data
+            else:
+                thread, first = None, False
+        if first:
+            thread.join(timeout=25)
+        with self._lock:
+            fresh = self._data and (time.monotonic() - self._data_at) < self.STALE_AFTER
+            return list(self._data) if fresh else []
+
+
+_feeds = {}
 
 
 def get_arrivals_cached(tfl, max_age):
-    """TfL arrivals, re-fetched only when the cached copy is older than max_age
-    seconds. (At a 10 s refresh the network round trip would otherwise dominate.)
-    If a fetch fails (the client returns []), the last good list is kept for up
-    to 10 minutes."""
-    now = time.monotonic()
-    age = now - _arrivals_cache["at"]
-    if _arrivals_cache["data"] and age < max_age:
-        return _arrivals_cache["data"]
-    logging.info("Fetching TfL arrivals…")
-    arrivals = tfl.get_arrivals()
-    if arrivals:
-        _arrivals_cache.update(at=now, data=arrivals)
-    elif _arrivals_cache["data"] and age < 600:
-        logging.warning("TfL fetch returned nothing — showing the last good list (%.0fs old)", age)
-        arrivals = _arrivals_cache["data"]
-    logging.info("Got %d arrivals", len(arrivals))
-    return arrivals
+    feed = _feeds.get(id(tfl))
+    if feed is None:
+        feed = _feeds[id(tfl)] = ArrivalsFeed(tfl)
+    return feed.get(max_age)
 
 
 def render_once(renderer, tfl, fonts, save_preview=None, full=False, weather=None,
@@ -409,13 +442,16 @@ def main(preview_only=False):
                 logging.error("Render error (will retry next cycle): %s", exc)
 
             elapsed = time.monotonic() - cycle_start
-            delay = cfg.refresh_seconds - elapsed
-            if delay > 0:
-                logging.info("Cycle took %.1fs — sleeping %.1fs", elapsed, delay)
-                time.sleep(delay)
+            if elapsed < cfg.refresh_seconds:
+                logging.debug("Cycle took %.2fs", elapsed)
+                time.sleep(cfg.refresh_seconds - elapsed)
             else:
-                logging.warning("Cycle took %.1fs, longer than the %ds interval",
-                                elapsed, cfg.refresh_seconds)
+                # Overran the interval: still pause before the next frame so a stall
+                # can't be followed by a burst of refreshes.
+                gap = min(cfg.refresh_seconds, 5)
+                logging.warning("Cycle took %.1fs, longer than the %ds interval — waiting %ds",
+                                elapsed, cfg.refresh_seconds, gap)
+                time.sleep(gap)
 
     except KeyboardInterrupt:
         logging.info("Interrupted — putting display to sleep")

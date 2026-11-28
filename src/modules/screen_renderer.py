@@ -41,6 +41,10 @@ def throttled_flags():
         return None
 
 
+def _fmt_temp(temp):
+    return f"{temp:.1f}C" if temp is not None else "n/a"
+
+
 DISPLAY_WIDTH = 800
 DISPLAY_HEIGHT = 480
 
@@ -58,6 +62,7 @@ class ScreenRenderer:
         self.epd = None
         self._asleep = True   # panel starts un-initialised; every refresh wakes it itself
         self._state = "asleep"   # asleep | fast | part  (what the panel was last set up for)
+        self._partial_times = []  # durations of recent partial frames, logged in batches
 
         if not preview_mode:
             if LIBDIR.exists():
@@ -129,11 +134,19 @@ class ScreenRenderer:
             started = time.monotonic()
             label = self._render_mode(image, kind or ("full" if full else mode), mode,
                                       full_clear, force_temp)
-            temp = cpu_temp_c()
-            logging.info("Image rendered to display [%s refresh, took %.2fs] cpu_temp=%s throttled=%s",
-                         label, time.monotonic() - started,
-                         f"{temp:.1f}C" if temp is not None else "n/a",
-                         throttled_flags() or "n/a")
+            took = time.monotonic() - started
+            if label == "partial":
+                # At one frame a second, logging each (and running vcgencmd) would
+                # hammer the SD card and the CPU. Log a summary every 30 frames.
+                self._partial_times.append(took)
+                if len(self._partial_times) >= 30:
+                    times, self._partial_times = self._partial_times, []
+                    logging.info("%d partial refreshes: avg %.2fs, max %.2fs  cpu_temp=%s",
+                                 len(times), sum(times) / len(times), max(times),
+                                 _fmt_temp(cpu_temp_c()))
+            else:
+                logging.info("Image rendered to display [%s refresh, took %.2fs] cpu_temp=%s throttled=%s",
+                             label, took, _fmt_temp(cpu_temp_c()), throttled_flags() or "n/a")
             return
 
         if not self.preview_mode:

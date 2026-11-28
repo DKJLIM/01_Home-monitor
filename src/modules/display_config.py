@@ -33,7 +33,7 @@ CONFIG_PATHS = (REPO_ROOT / "config.ini", REPO_ROOT / "config.local.ini")
 
 MODES = ("full", "fast", "partial")
 PERIODIC_KINDS = ("full", "fast")
-MIN_REFRESH_SECONDS = 5
+MIN_REFRESH_SECONDS = 1
 # Forced-temperature (register 0xE5) values we accept. The panel treats the value as
 # a temperature and picks a built-in waveform to match; the vendor uses 0x5A (fast)
 # and 0x6E (partial). Anything outside this range is rejected, not tried.
