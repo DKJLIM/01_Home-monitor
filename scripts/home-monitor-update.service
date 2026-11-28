@@ -1,0 +1,10 @@
+[Unit]
+Description=Pull the latest home monitor code and restart the dashboard if it changed
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=dkjlim
+WorkingDirectory=/home/dkjlim/home-monitor
+ExecStart=/home/dkjlim/home-monitor/scripts/auto_update.sh

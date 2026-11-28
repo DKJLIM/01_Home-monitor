@@ -138,6 +138,23 @@ refresh, no restart needed. Check a setup from the repo root with
 good forecast keeps showing (or the weather is just left off) — the trains are
 never affected.
 
+## Auto-update
+
+`scripts/home-monitor-update.timer` makes the Pi check GitHub every 5 minutes
+(`scripts/auto_update.sh`). When `main` has a new commit it fast-forwards,
+checks the code compiles (rolling back if not) and restarts `home-monitor`. So
+deploying is just `git push`. Nothing connects into the Pi.
+
+```bash
+journalctl -u home-monitor-update -n 20     # what the last runs did
+systemctl list-timers home-monitor-update   # when it runs next
+./scripts/auto_update.sh                    # run it by hand
+sudo systemctl disable --now home-monitor-update.timer   # turn it off
+```
+
+To deploy only tested changes, point it at another branch with
+`Environment=AUTO_UPDATE_BRANCH=release` in `home-monitor-update.service`.
+
 ## Project Structure
 
 ```
