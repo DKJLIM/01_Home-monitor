@@ -364,8 +364,8 @@ def render_once(renderer, tfl, fonts, save_preview=None, full=False, weather=Non
     img  = renderer.new_canvas()
     draw = ImageDraw.Draw(img)
 
-    # Weather animation: one step per second, only when redrawing fast enough to show it
-    phase = int(time.time()) % 4 if (display_cfg and display_cfg.animating) else None
+    # Weather animation: two-state toggle each second, only when redrawing fast enough to show it
+    phase = int(time.time()) % 2 if (display_cfg and display_cfg.animating) else None
     draw_header(draw, renderer, forecast, phase)
     draw_trains(draw, arrivals, font_section, font_label, font_row,
                 start_y=BODY_TOP, bottom=BODY_BOTTOM)
