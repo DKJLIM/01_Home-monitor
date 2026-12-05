@@ -140,6 +140,9 @@ class RaspberryPi:
 
         else:
             # SPI device, bus = 0, device = 0
+            # Close first: init()/init_fast()/init_part() each call this, and only
+            # sleep() closes the handle, so without this every refresh leaks one fd.
+            self.SPI.close()
             self.SPI.open(0, 0)
             self.SPI.max_speed_hz = 4000000
             self.SPI.mode = 0b00
